@@ -235,7 +235,6 @@ final class InputSurface extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        observeActivityTouchEvent(event);
         return true;
     }
 
