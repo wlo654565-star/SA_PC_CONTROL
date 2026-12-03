@@ -1,0 +1,16 @@
+SA: PC CONTROL — rama de integración MOCK_10 + puente de entrada
+
+Proyecto Android fuente: android-project/
+
+Requisitos declarados:
+- Android Gradle Plugin 8.6.1
+- Gradle 8.7
+- Android SDK Platform 35
+- Android NDK 26.1.10909125
+- CMake 3.22.1
+- JDK 17 o compatible
+
+La Activity ahora muestra la UI MOCK_10 local mediante WebView. El overlay transparente registra únicamente teclado/mouse físico a través de JNI, sin enviar los toques de la pantalla al módulo nativo.
+
+IMPORTANTE:
+Esta rama todavía no envía entradas al PC. No está conectada a GTA ni a libGTASA.so. La etapa siguiente requiere implementar y probar el enlace local Android-PC y el programa compañero del PC. No copies bibliotecas a la carpeta del juego.
