@@ -17,9 +17,16 @@ final class InputSurface extends View {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean pointerCaptured;
-    private String lastInput = "Esperando teclado o mouse USB";
+    private boolean mouseCaptureRequested;
+    private boolean hasLastHoverPosition;
+    private float lastHoverX;
+    private float lastHoverY;
     private float lastDeltaX;
     private float lastDeltaY;
+    private int lastSource;
+    private int lastDeviceId = -1;
+    private String captureStatus = "Esperando captura";
+    private String lastInput = "Esperando teclado o mouse USB";
     private long keyEvents;
     private long mouseEvents;
 
@@ -36,7 +43,20 @@ final class InputSurface extends View {
                 && hasWindowFocus()
                 && hasFocus()
                 && !hasPointerCapture()) {
+            captureStatus = "Solicitud enviada a Android";
             requestPointerCapture();
+            invalidate();
+        }
+    }
+
+    private void requestCaptureAfterMouseActivity() {
+        if (!pointerCaptured && !mouseCaptureRequested
+                && android.os.Build.VERSION.SDK_INT >= 26
+                && isAttachedToWindow() && hasWindowFocus() && hasFocus()) {
+            mouseCaptureRequested = true;
+            captureStatus = "Mouse detectado; solicitando captura";
+            requestPointerCapture();
+            invalidate();
         }
     }
 
@@ -48,66 +68,111 @@ final class InputSurface extends View {
 
     @Override
     public boolean onCapturedPointerEvent(MotionEvent event) {
-        return handleMouseEvent(event, true);
+        if (!isPhysicalMouseEvent(event)) {
+            return false;
+        }
+        lastSource = event.getSource();
+        lastDeviceId = event.getDeviceId();
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_MOVE) {
+            for (int history = 0; history < event.getHistorySize(); history++) {
+                addRelativeSample(event.getHistoricalX(0, history),
+                        event.getHistoricalY(0, history));
+            }
+            addRelativeSample(event.getX(0), event.getY(0));
+            lastInput = "Movimiento relativo capturado";
+            invalidate();
+            return true;
+        }
+        return handleMouseButtonsAndWheel(event);
     }
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        return handleMouseEvent(event, hasPointerCapture());
+        if (!isPhysicalMouseEvent(event)) {
+            return super.onGenericMotionEvent(event);
+        }
+
+        lastSource = event.getSource();
+        lastDeviceId = event.getDeviceId();
+        int action = event.getActionMasked();
+
+        if (action == MotionEvent.ACTION_HOVER_ENTER) {
+            hasLastHoverPosition = true;
+            lastHoverX = event.getX(0);
+            lastHoverY = event.getY(0);
+            lastInput = "Mouse USB detectado";
+            requestCaptureAfterMouseActivity();
+            invalidate();
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_HOVER_MOVE || action == MotionEvent.ACTION_MOVE) {
+            if (hasPointerCapture()) {
+                addRelativeSample(event.getX(0), event.getY(0));
+                lastInput = "Movimiento relativo recibido";
+            } else {
+                float x = event.getX(0);
+                float y = event.getY(0);
+                if (hasLastHoverPosition) {
+                    addRelativeSample(x - lastHoverX, y - lastHoverY);
+                    lastInput = "Movimiento normal del mouse recibido";
+                } else {
+                    lastInput = "Mouse detectado; esperando primer desplazamiento";
+                    hasLastHoverPosition = true;
+                }
+                lastHoverX = x;
+                lastHoverY = y;
+                requestCaptureAfterMouseActivity();
+            }
+            invalidate();
+            return true;
+        }
+
+        if (action == MotionEvent.ACTION_HOVER_EXIT) {
+            hasLastHoverPosition = false;
+            lastInput = "Mouse salió del área de la aplicación";
+            invalidate();
+            return true;
+        }
+
+        return handleMouseButtonsAndWheel(event);
     }
 
-    private boolean handleMouseEvent(MotionEvent event, boolean captured) {
-        if (!isPhysicalMouseEvent(event)) {
-            return false;
-        }
-
+    private boolean handleMouseButtonsAndWheel(MotionEvent event) {
         int action = event.getActionMasked();
-        boolean handled = false;
-
-        if (action == MotionEvent.ACTION_MOVE && captured) {
-            for (int history = 0; history < event.getHistorySize(); history++) {
-                addRelativeSample(
-                        event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, history),
-                        event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, history));
-            }
-            addRelativeSample(
-                    event.getAxisValue(MotionEvent.AXIS_RELATIVE_X),
-                    event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y));
-            handled = true;
-        }
-
         if (action == MotionEvent.ACTION_SCROLL) {
             float wheel = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
             NativeInput.addMouseWheel(wheel);
             mouseEvents++;
             lastInput = "Rueda del mouse: " + wheel;
-            handled = true;
+            invalidate();
+            return true;
         }
 
         if (action == MotionEvent.ACTION_BUTTON_PRESS
                 || action == MotionEvent.ACTION_BUTTON_RELEASE) {
             int buttonId = mapButton(event.getActionButton());
             if (buttonId != 0) {
-                NativeInput.setMouseButton(
-                        buttonId, action == MotionEvent.ACTION_BUTTON_PRESS);
+                boolean down = action == MotionEvent.ACTION_BUTTON_PRESS;
+                NativeInput.setMouseButton(buttonId, down);
                 mouseEvents++;
                 lastInput = "Botón del mouse " + buttonId
-                        + (action == MotionEvent.ACTION_BUTTON_PRESS
-                        ? " pulsado" : " liberado");
+                        + (down ? " pulsado" : " liberado");
             }
-            handled = true;
-        } else if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
-            NativeInput.setMouseButton(MOUSE_LEFT, action == MotionEvent.ACTION_DOWN);
-            mouseEvents++;
-            lastInput = "Botón izquierdo "
-                    + (action == MotionEvent.ACTION_DOWN ? "pulsado" : "liberado");
-            handled = true;
+            invalidate();
+            return true;
         }
 
-        if (handled) {
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+            boolean down = action == MotionEvent.ACTION_DOWN;
+            NativeInput.setMouseButton(MOUSE_LEFT, down);
+            mouseEvents++;
+            lastInput = "Botón izquierdo " + (down ? "pulsado" : "liberado");
             invalidate();
+            return true;
         }
-        return true;
+        return false;
     }
 
     private static boolean isPhysicalMouseEvent(MotionEvent event) {
@@ -120,6 +185,10 @@ final class InputSurface extends View {
     }
 
     private void addRelativeSample(float dx, float dy) {
+        if (Float.isNaN(dx) || Float.isInfinite(dx)
+                || Float.isNaN(dy) || Float.isInfinite(dy)) {
+            return;
+        }
         NativeInput.addMouseDelta(dx, dy);
         mouseEvents++;
         lastDeltaX = dx;
@@ -152,7 +221,15 @@ final class InputSurface extends View {
     public void onPointerCaptureChange(boolean hasCapture) {
         super.onPointerCaptureChange(hasCapture);
         pointerCaptured = hasCapture;
-        lastInput = hasCapture ? "Captura del mouse ACTIVA" : "Captura del mouse pendiente";
+        if (hasCapture) {
+            mouseCaptureRequested = true;
+            hasLastHoverPosition = false;
+            captureStatus = "ACTIVA: Android concedió la captura";
+            lastInput = "Captura del mouse ACTIVA";
+        } else {
+            mouseCaptureRequested = false;
+            captureStatus = "NO ACTIVA: Android no concedió la captura";
+        }
         invalidate();
     }
 
@@ -162,35 +239,34 @@ final class InputSurface extends View {
         canvas.drawColor(Color.rgb(18, 22, 29));
         float density = getResources().getDisplayMetrics().density;
         float left = 24.0f * density;
-        float y = 52.0f * density;
+        float y = 48.0f * density;
 
         paint.setColor(Color.WHITE);
-        paint.setTextSize(25.0f * density);
+        paint.setTextSize(24.0f * density);
         paint.setFakeBoldText(true);
         canvas.drawText("SA: PC CONTROL", left, y, paint);
         paint.setFakeBoldText(false);
-        paint.setTextSize(15.0f * density);
-        y += 38.0f * density;
-        canvas.drawText("Diagnóstico de entrada Android · 0.3-dev", left, y, paint);
-        y += 34.0f * density;
+        paint.setTextSize(14.0f * density);
+        y += 32.0f * density;
+        canvas.drawText("Diagnóstico de entrada Android · 0.3.1", left, y, paint);
+        y += 30.0f * density;
         canvas.drawText("Biblioteca nativa: "
                 + (NativeInput.isAvailable() ? "cargada" : "NO disponible"), left, y, paint);
-        y += 28.0f * density;
-        canvas.drawText("Captura del mouse: "
-                + (pointerCaptured ? "ACTIVA" : "NO ACTIVA"), left, y, paint);
-        y += 28.0f * density;
+        y += 27.0f * density;
+        canvas.drawText("Captura: " + captureStatus, left, y, paint);
+        y += 27.0f * density;
         canvas.drawText("Última entrada: " + lastInput, left, y, paint);
-        y += 28.0f * density;
-        canvas.drawText("Movimiento relativo X: " + lastDeltaX
-                + "  Y: " + lastDeltaY, left, y, paint);
-        y += 28.0f * density;
-        canvas.drawText("Eventos teclado: " + keyEvents
-                + "  Eventos mouse: " + mouseEvents, left, y, paint);
-        y += 42.0f * density;
-        paint.setColor(Color.rgb(255, 205, 100));
-        canvas.drawText("Aplicación de diagnóstico: todavía no está conectada a GTA.",
+        y += 27.0f * density;
+        canvas.drawText("Movimiento X: " + lastDeltaX + "  Y: " + lastDeltaY, left, y, paint);
+        y += 27.0f * density;
+        canvas.drawText("Eventos teclado: " + keyEvents + "  Eventos mouse: " + mouseEvents,
                 left, y, paint);
         y += 27.0f * density;
-        canvas.drawText("Los eventos táctiles no se envían al módulo nativo.", left, y, paint);
+        canvas.drawText("Mouse source: 0x" + Integer.toHexString(lastSource)
+                + "  device: " + lastDeviceId, left, y, paint);
+        y += 36.0f * density;
+        paint.setColor(Color.rgb(255, 205, 100));
+        canvas.drawText("Esta versión prueba el mouse; todavía no controla GTA.",
+                left, y, paint);
     }
 }
