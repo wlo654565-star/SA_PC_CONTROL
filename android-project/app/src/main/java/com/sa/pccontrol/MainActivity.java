@@ -30,6 +30,8 @@ public final class MainActivity extends Activity {
         webView = new WebView(this);
         webView.setBackgroundColor(0xFF0A111D);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setFocusable(false);
+        webView.setFocusableInTouchMode(false);
         webView.setHorizontalScrollBarEnabled(false);
         webView.setVerticalScrollBarEnabled(false);
 
