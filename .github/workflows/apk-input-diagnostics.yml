@@ -1,0 +1,82 @@
+name: Android APK input diagnostics
+
+on:
+  push:
+    paths:
+      - ".github/workflows/apk-input-diagnostics.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool unzip file binutils
+
+      - name: Download original APK and project ZIP
+        env:
+          APK_URL: https://github.com/wlo654565-star/SA_PC_CONTROL/releases/download/gta-original-v1/GTASA.2.10.AML1.3.0.FLA7.6.Unprot.Fix.apk
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          curl -fL --retry 3 "$APK_URL" -o diagnostics/base.apk
+          cp 180.zip diagnostics/180.zip
+          sha256sum diagnostics/base.apk diagnostics/180.zip | tee diagnostics/SHA256.txt
+          file diagnostics/base.apk diagnostics/180.zip | tee diagnostics/file-types.txt
+          unzip -l diagnostics/180.zip > diagnostics/180-contents.txt || true
+          mkdir -p diagnostics/zip180
+          unzip -oq diagnostics/180.zip -d diagnostics/zip180 || true
+          find diagnostics/zip180 -maxdepth 3 -type f -print | sort > diagnostics/180-files.txt
+          while IFS= read -r f; do file "$f"; done < diagnostics/180-files.txt > diagnostics/180-file-types.txt || true
+
+      - name: Decompile APK bytecode and manifest
+        run: |
+          set -euo pipefail
+          apktool d -f -r diagnostics/base.apk -o diagnostics/decoded
+          cp diagnostics/decoded/AndroidManifest.xml diagnostics/AndroidManifest.xml
+          {
+            echo "APKTOOL_VERSION=$(apktool --version)"
+            echo
+            echo "=== PACKAGE / SDK / COMPONENTS ==="
+            grep -nE 'manifest|uses-sdk|uses-permission|application|activity|service|receiver|provider|meta-data' diagnostics/AndroidManifest.xml | head -n 240 || true
+            echo
+            echo "=== DEX FILES ==="
+            unzip -l diagnostics/base.apk | grep -E 'classes[0-9]*\\.dex|lib/[^ ]+\\.so' || true
+            echo
+            echo "=== MOUSE / POINTER / MOTION CALLBACKS ==="
+            grep -RniE --include='*.smali' 'onGenericMotionEvent|dispatchGenericMotionEvent|onCapturedPointerEvent|requestPointerCapture|releasePointerCapture|ACTION_HOVER_MOVE|ACTION_SCROLL|AXIS_RELATIVE_X|AXIS_RELATIVE_Y|SOURCE_MOUSE|KEYCODE_BUTTON|MotionEvent' diagnostics/decoded/smali* 2>/dev/null | head -n 900 || true
+            echo
+            echo "=== INPUT / GAME ACTIVITY REFERENCES ==="
+            grep -RniE --include='*.smali' 'GameActivity|SDLActivity|NativeActivity|GLSurfaceView|SurfaceView|InputQueue|onTouchEvent|dispatchTouchEvent|native.*motion|mouse' diagnostics/decoded/smali* 2>/dev/null | head -n 700 || true
+            echo
+            echo "=== NATIVE LIBRARY INPUT STRINGS ==="
+            find diagnostics/decoded/lib -type f -name '*.so' -print 2>/dev/null | while IFS= read -r f; do
+              echo "--- $f"
+              strings "$f" | grep -iE 'mouse|pointer|motion|touch|relative.?x|relative.?y|cursor|input' | head -n 120 || true
+            done
+          } > diagnostics/analysis-report.txt
+
+      - name: Archive diagnostics
+        if: always()
+        run: |
+          rm -f diagnostics/base.apk diagnostics/180.zip
+          rm -rf diagnostics/decoded diagnostics/zip180
+          cd diagnostics
+          zip -qr ../android-input-diagnostic.zip .
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-input-diagnostic
+          path: android-input-diagnostic.zip
+          if-no-files-found: error
+          retention-days: 7
