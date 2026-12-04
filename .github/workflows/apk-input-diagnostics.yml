@@ -31,37 +31,54 @@ jobs:
           cp 180.zip diagnostics/180.zip
           sha256sum diagnostics/base.apk diagnostics/180.zip | tee diagnostics/SHA256.txt
           file diagnostics/base.apk diagnostics/180.zip | tee diagnostics/file-types.txt
-          unzip -l diagnostics/180.zip > diagnostics/180-contents.txt || true
+          unzip -l diagnostics/180.zip > diagnostics/180-contents.txt
           mkdir -p diagnostics/zip180
-          unzip -oq diagnostics/180.zip -d diagnostics/zip180 || true
+          unzip -oq diagnostics/180.zip -d diagnostics/zip180
           find diagnostics/zip180 -maxdepth 3 -type f -print | sort > diagnostics/180-files.txt
-          while IFS= read -r f; do file "$f"; done < diagnostics/180-files.txt > diagnostics/180-file-types.txt || true
 
-      - name: Decompile APK bytecode and manifest
+      - name: Decompile APK and export relevant source
         run: |
           set -euo pipefail
-          apktool d -f -r diagnostics/base.apk -o diagnostics/decoded
+          apktool d -f diagnostics/base.apk -o diagnostics/decoded
           cp diagnostics/decoded/AndroidManifest.xml diagnostics/AndroidManifest.xml
+          mkdir -p diagnostics/relevant-smali
+          for f in \
+            com/wardrumstudios/utils/WarMedia.smali \
+            com/wardrumstudios/utils/WarGamepad.smali \
+            com/rockstargames/gtasa/GTASA.smali \
+            com/fastman92/main_activity_launcher/MainActivity.smali
+          do
+            if [ -f "diagnostics/decoded/smali/$f" ]; then
+              mkdir -p "diagnostics/relevant-smali/$(dirname "$f")"
+              cp "diagnostics/decoded/smali/$f" "diagnostics/relevant-smali/$f"
+            fi
+          done
           {
             echo "APKTOOL_VERSION=$(apktool --version)"
             echo
-            echo "=== PACKAGE / SDK / COMPONENTS ==="
-            grep -nE 'manifest|uses-sdk|uses-permission|application|activity|service|receiver|provider|meta-data' diagnostics/AndroidManifest.xml | head -n 240 || true
+            echo "=== PACKAGE / SDK / ACTIVITY MANIFEST ==="
+            grep -nE 'manifest|uses-sdk|uses-permission|application|activity|service|receiver|provider' diagnostics/AndroidManifest.xml | head -n 240 || true
             echo
-            echo "=== DEX FILES ==="
-            unzip -l diagnostics/base.apk | grep -E 'classes[0-9]*\\.dex|lib/[^ ]+\\.so' || true
+            echo "=== MOUSE / POINTER EVENT CALLBACKS ==="
+            grep -RniE --include='*.smali' 'onGenericMotionEvent|dispatchGenericMotionEvent|onCapturedPointerEvent|requestPointerCapture|releasePointerCapture|ACTION_HOVER_MOVE|ACTION_SCROLL|AXIS_RELATIVE_X|AXIS_RELATIVE_Y|SOURCE_MOUSE|KEYCODE_BUTTON' diagnostics/decoded/smali* 2>/dev/null | head -n 900 || true
             echo
-            echo "=== MOUSE / POINTER / MOTION CALLBACKS ==="
-            grep -RniE --include='*.smali' 'onGenericMotionEvent|dispatchGenericMotionEvent|onCapturedPointerEvent|requestPointerCapture|releasePointerCapture|ACTION_HOVER_MOVE|ACTION_SCROLL|AXIS_RELATIVE_X|AXIS_RELATIVE_Y|SOURCE_MOUSE|KEYCODE_BUTTON|MotionEvent' diagnostics/decoded/smali* 2>/dev/null | head -n 900 || true
+            echo "=== WAR MEDIA INPUT METHODS ==="
+            grep -nE '^\.method|^\.end method|MotionEvent|onTouchEvent|onKey|dispatchKey|onGeneric|onCaptured|requestPointer|processJoystick' diagnostics/relevant-smali/com/wardrumstudios/utils/WarMedia.smali diagnostics/relevant-smali/com/wardrumstudios/utils/WarGamepad.smali 2>/dev/null | head -n 900 || true
             echo
-            echo "=== INPUT / GAME ACTIVITY REFERENCES ==="
-            grep -RniE --include='*.smali' 'GameActivity|SDLActivity|NativeActivity|GLSurfaceView|SurfaceView|InputQueue|onTouchEvent|dispatchTouchEvent|native.*motion|mouse' diagnostics/decoded/smali* 2>/dev/null | head -n 700 || true
-            echo
-            echo "=== NATIVE LIBRARY INPUT STRINGS ==="
+            echo "=== NATIVE LIBRARIES ==="
             find diagnostics/decoded/lib -type f -name '*.so' -print 2>/dev/null | while IFS= read -r f; do
               echo "--- $f"
               strings "$f" | grep -iE 'mouse|pointer|motion|touch|relative.?x|relative.?y|cursor|input' | head -n 120 || true
             done
+            echo
+            echo "=== BUGREPORT GAME / CRASH / INPUT EVENTS ==="
+            inner_zip="$(find diagnostics/zip180 -maxdepth 1 -type f -name '*.zip' | head -n 1 || true)"
+            if [ -n "$inner_zip" ]; then
+              txt_entry="$(unzip -Z1 "$inner_zip" | grep -E '\.txt$' | head -n 1 || true)"
+              if [ -n "$txt_entry" ]; then
+                unzip -p "$inner_zip" "$txt_entry" | grep -niE -C 2 'com\.rockstargames\.gtasa|FATAL EXCEPTION|AndroidRuntime|ANR in|InputDispatcher|am_crash|native_crash|GTASA' | head -n 1000 || true
+              fi
+            fi
           } > diagnostics/analysis-report.txt
 
       - name: Archive diagnostics
